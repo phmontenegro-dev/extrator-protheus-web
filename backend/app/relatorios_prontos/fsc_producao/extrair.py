@@ -79,6 +79,7 @@ SELECT TRIM(B1_FILIAL) AS "Filial",
        B1_COD          AS "Codigo",
        RTRIM(B1_DESC)  AS "Descricao",
        B1_GRUPO        AS "Grupo",
+       TRIM(B1_UM)     AS "UM",
        R_E_C_N_O_      AS "Recno"
 FROM SB1010
 WHERE D_E_L_E_T_ = ' '
@@ -243,6 +244,23 @@ def _fmt_data_yyyymmdd(v) -> str:
     return s
 
 
+def _fmt_num_br(x, casas: int) -> str:
+    """
+    Formato número PT-BR (vírgula decimal). Arredonda em `casas` casas pra
+    eliminar ruído float (ex: 100.00000000000001 vira "100,00"). Vazio se NaN.
+
+    Força Excel BR a interpretar como número local correto — sem o fix, floats
+    tipo "100.0" viram "1.000.000.000.000.000.000.000" porque Excel BR
+    interpreta "." como separador de milhares.
+    """
+    if x is None or (isinstance(x, float) and pd.isna(x)):
+        return ""
+    try:
+        return f"{float(x):.{casas}f}".replace(".", ",")
+    except (TypeError, ValueError):
+        return ""
+
+
 # ============================================================================
 # Função principal
 # ============================================================================
@@ -301,6 +319,28 @@ def extrair_fsc_producao(
     finally:
         conn.close()
 
+    # ============== Normalização de chaves ==============
+    # strip() COMPLETO (ambos os lados) em TODAS as chaves usadas em merge,
+    # pra evitar que H6_PRODUTO (CHAR com padding) não case com B1_COD
+    # (VARCHAR2). Feito uma vez só, antes de qualquer agregação ou merge.
+    t = time.monotonic()
+    for c in ["Filial", "OP", "Produto", "Lote", "LoteOrigem"]:
+        if c in movimentos.columns:
+            movimentos[c] = movimentos[c].astype(str).str.strip()
+    for c in ["Filial", "Codigo"]:
+        if c in produtos.columns:
+            produtos[c] = produtos[c].astype(str).str.strip()
+    if not origens.empty:
+        for c in ["Filial", "LoteOrigem", "MateriaPrima", "NF"]:
+            if c in origens.columns:
+                origens[c] = origens[c].astype(str).str.strip()
+    if not empenhos.empty:
+        for c in ["Filial", "OP", "LoteOrigem"]:
+            if c in empenhos.columns:
+                empenhos[c] = empenhos[c].astype(str).str.strip()
+    _marco("normalizar_chaves", t)
+    _bater()
+
     # ============== Ranking de descrição de produto por filial ==============
     t = time.monotonic()
     desc_por_prod = _rankear_produtos(movimentos, produtos)
@@ -333,16 +373,31 @@ def _rankear_produtos(movimentos: pd.DataFrame, produtos: pd.DataFrame) -> pd.Da
     Devolve DataFrame com Filial, Produto, DESCRICAO_PRODUTO, GRUPO_PRODUTO.
     """
     if produtos.empty:
-        return pd.DataFrame(columns=["Filial", "Produto", "DESCRICAO_PRODUTO", "GRUPO_PRODUTO"])
+        log.warning("[FSC DIAG] rank_produtos: SB1010 veio vazio!")
+        return pd.DataFrame(columns=["Filial", "Produto", "DESCRICAO_PRODUTO",
+                                     "GRUPO_PRODUTO", "UM_PRODUTO"])
 
-    # Chaves usadas nos movimentos
+    # Chaves usadas nos movimentos — strip COMPLETO (não só rstrip) pra
+    # lidar com H6_PRODUTO que pode ter espaços à esquerda e à direita.
     chaves = movimentos[["Filial", "Produto"]].drop_duplicates()
     chaves["Filial_s"] = chaves["Filial"].astype(str).str.strip()
-    chaves["Cod_s"] = chaves["Produto"].astype(str).str.rstrip()
+    chaves["Cod_s"] = chaves["Produto"].astype(str).str.strip()
 
     prod = produtos.copy()
     prod["Filial_s"] = prod["Filial"].fillna("").astype(str).str.strip()
-    prod["Cod_s"] = prod["Codigo"].astype(str).str.rstrip()
+    prod["Cod_s"] = prod["Codigo"].astype(str).str.strip()
+
+    # Diagnóstico: sample de códigos pra comparar formato visual
+    log.warning(
+        "[FSC DIAG] rank_produtos.input: %d chaves distintas, %d produtos em SB1010",
+        len(chaves), len(prod),
+    )
+    if len(chaves) > 0:
+        amostra_mov = chaves["Cod_s"].head(3).tolist()
+        log.warning("[FSC DIAG] rank_produtos.amostra_movs: %r", amostra_mov)
+    if len(prod) > 0:
+        amostra_sb1 = prod["Cod_s"].head(3).tolist()
+        log.warning("[FSC DIAG] rank_produtos.amostra_sb1: %r", amostra_sb1)
 
     # Melhor filial-específica
     prod_fil = prod[prod["Filial_s"] != ""].sort_values("Recno", ascending=False)
@@ -354,12 +409,12 @@ def _rankear_produtos(movimentos: pd.DataFrame, produtos: pd.DataFrame) -> pd.Da
 
     # Merge filial-específica primeiro
     m1 = chaves.merge(
-        prod_fil[["Cod_s", "Filial_s", "Descricao", "Grupo"]],
+        prod_fil[["Cod_s", "Filial_s", "Descricao", "Grupo", "UM"]],
         on=["Cod_s", "Filial_s"], how="left",
     )
     # Fallback genérico
     m2 = chaves.merge(
-        prod_gen[["Cod_s", "Descricao", "Grupo"]],
+        prod_gen[["Cod_s", "Descricao", "Grupo", "UM"]],
         on="Cod_s", how="left", suffixes=("", "_gen"),
     )
 
@@ -371,6 +426,18 @@ def _rankear_produtos(movimentos: pd.DataFrame, produtos: pd.DataFrame) -> pd.Da
     out["GRUPO_PRODUTO"] = m1["Grupo"].values
     mask_null_g = out["GRUPO_PRODUTO"].isna()
     out.loc[mask_null_g, "GRUPO_PRODUTO"] = m2["Grupo"].values[mask_null_g]
+
+    out["UM_PRODUTO"] = m1["UM"].values
+    mask_null_u = out["UM_PRODUTO"].isna()
+    out.loc[mask_null_u, "UM_PRODUTO"] = m2["UM"].values[mask_null_u]
+
+    # Diagnóstico pós-match
+    null_desc = out["DESCRICAO_PRODUTO"].isna().sum()
+    null_grp = out["GRUPO_PRODUTO"].isna().sum()
+    log.warning(
+        "[FSC DIAG] rank_produtos.match: %d/%d sem descricao, %d/%d sem grupo",
+        null_desc, len(out), null_grp, len(out),
+    )
 
     return out
 
@@ -405,21 +472,16 @@ def _agregar_origens(origens: pd.DataFrame) -> pd.DataFrame:
 # ============================================================================
 
 def _montar_output(movimentos, desc_por_prod, origens_agregadas, empenhos) -> pd.DataFrame:
+    # Chaves já foram normalizadas (strip) em extrair_fsc_producao, antes
+    # do rank_produtos e dos merges. NÃO fazer strip aqui de novo pra não
+    # divergir (chaves aqui vs chaves no rank têm que ser idênticas).
     df = movimentos.copy()
-
-    # Trim de chaves (defensivo)
-    df["Filial"] = df["Filial"].astype(str).str.strip()
-    df["Produto"] = df["Produto"].astype(str).str.rstrip()
-    df["LoteOrigem"] = df["LoteOrigem"].astype(str).str.rstrip()
-    df["OP"] = df["OP"].astype(str).str.rstrip()
 
     # Merge descrição do produto
     df = df.merge(desc_por_prod, on=["Filial", "Produto"], how="left")
 
     # Merge origens (DATA_NF_COMPRA, NF_COMPRA, MATERIA_PRIMA concatenadas)
     if not origens_agregadas.empty:
-        origens_agregadas["Filial"] = origens_agregadas["Filial"].astype(str).str.strip()
-        origens_agregadas["LoteOrigem"] = origens_agregadas["LoteOrigem"].astype(str).str.rstrip()
         df = df.merge(origens_agregadas, on=["Filial", "LoteOrigem"], how="left")
     else:
         df["DATA_NF_COMPRA"] = ""
@@ -428,9 +490,6 @@ def _montar_output(movimentos, desc_por_prod, origens_agregadas, empenhos) -> pd
 
     # Merge empenhos
     if not empenhos.empty:
-        empenhos["Filial"] = empenhos["Filial"].astype(str).str.strip()
-        empenhos["OP"] = empenhos["OP"].astype(str).str.rstrip()
-        empenhos["LoteOrigem"] = empenhos["LoteOrigem"].astype(str).str.rstrip()
         df = df.merge(
             empenhos.rename(columns={"QtdEmpenhada": "QUANTIDADE_EMPENHADA"}),
             on=["Filial", "OP", "LoteOrigem"], how="left",
@@ -441,6 +500,19 @@ def _montar_output(movimentos, desc_por_prod, origens_agregadas, empenhos) -> pd
     # Cálculos numéricos
     qprod = pd.to_numeric(df["QtdProd"], errors="coerce")
     qperd = pd.to_numeric(df["QtdPerd"], errors="coerce").fillna(0)
+    qemp = pd.to_numeric(df.get("QUANTIDADE_EMPENHADA"), errors="coerce")
+
+    # Conversão TN → KG (×1000) quando UM do produto for "TN". Afeta só os
+    # valores numéricos; o output continua sem coluna UM (não existe no SQL
+    # original), mas os números já saem em KG.
+    um_prod = df.get("UM_PRODUTO")
+    if um_prod is None:
+        um_prod = pd.Series([""] * len(df), index=df.index)
+    um_prod = um_prod.fillna("").astype(str).str.strip().str.upper()
+    fator = np.where(um_prod == "TN", 1000.0, 1.0)
+    qprod = qprod * fator
+    qperd = qperd * fator
+    qemp = qemp * fator
 
     with np.errstate(divide="ignore", invalid="ignore"):
         perda_pct = np.where(qprod > 0, 100.0 * qperd / qprod, np.nan)
@@ -448,22 +520,34 @@ def _montar_output(movimentos, desc_por_prod, origens_agregadas, empenhos) -> pd
         aprov_pct = np.where(qprod > 0, 100.0 * pos_perda / qprod, np.nan)
 
     # Formatação final (saída)
+    # Todos os números saem como strings PT-BR (vírgula decimal) porque
+    # Excel brasileiro interpreta mal floats em notação US — "100.0"
+    # vira "100.000.000.000.000.000" porque ele trata "." como separador
+    # de milhares. Com vírgula explícita, Excel lê como número local.
     df["FILIAL"] = df["Filial"]
     df["OP"] = df["OP"]
     df["DATA_OP"] = df["DataOpRaw"].apply(_fmt_data_yyyymmdd)
     df["PRODUTO"] = df["Produto"]
-    df["LOTE"] = df["Lote"].astype(str).str.rstrip()
-    df["QUANTIDADE_PRODUZIDA"] = qprod
-    df["QUANTIDADE_PERDA"] = qperd
-    df["PERDA_PERCENTUAL"] = perda_pct
-    df["QUANTIDADE_POS_PERDA"] = pos_perda
-    df["APROVEITAMENTO_PERCENTUAL"] = aprov_pct
+    df["LOTE"] = df["Lote"].astype(str).str.strip()
+    df["QUANTIDADE_PRODUZIDA"] = pd.Series(qprod).apply(lambda x: _fmt_num_br(x, 3))
+    df["QUANTIDADE_EMPENHADA"] = pd.Series(qemp).apply(lambda x: _fmt_num_br(x, 3))
+    df["QUANTIDADE_PERDA"] = pd.Series(qperd).apply(lambda x: _fmt_num_br(x, 3))
+    df["PERDA_PERCENTUAL"] = pd.Series(perda_pct).apply(lambda x: _fmt_num_br(x, 2))
+    df["QUANTIDADE_POS_PERDA"] = pd.Series(pos_perda).apply(lambda x: _fmt_num_br(x, 3))
+    df["APROVEITAMENTO_PERCENTUAL"] = pd.Series(aprov_pct).apply(lambda x: _fmt_num_br(x, 2))
 
     # Fallbacks pra colunas que podem não ter vindo dos merges
     for c in ["DATA_NF_COMPRA", "NF_COMPRA", "MATERIA_PRIMA"]:
         if c not in df.columns:
             df[c] = ""
         df[c] = df[c].fillna("")
+
+    # Garante que DESCRICAO e GRUPO (podem ter vindo None do rank) viram ""
+    for c in ["DESCRICAO_PRODUTO", "GRUPO_PRODUTO"]:
+        if c in df.columns:
+            df[c] = df[c].fillna("").astype(str).str.rstrip()
+        else:
+            df[c] = ""
 
     # Seleciona colunas finais na ordem certa
     df_out = df[COLUNAS_FINAIS].reset_index(drop=True)
