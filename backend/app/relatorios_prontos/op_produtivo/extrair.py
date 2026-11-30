@@ -464,7 +464,7 @@ def extrair_op_produtivo(
 
     # ============== Fase 4: paradas (SH6010 sem OP) ==============
     t = time.monotonic()
-    paradas_por_op = _calcular_paradas(df_oa, df_par)
+    paradas_por_op = _calcular_paradas(df_oa, df_par, ctx=ctx)
     _marco("paradas", t, len(paradas_por_op))
     _bater()
 
@@ -791,36 +791,49 @@ def _calcular_consumo_tubetes(df_emp: pd.DataFrame,
 # Fase 4 — paradas de máquina
 # ============================================================================
 
-def _calcular_paradas(df_oa: pd.DataFrame, df_par: pd.DataFrame) -> pd.DataFrame:
+def _calcular_paradas(df_oa: pd.DataFrame, df_par: pd.DataFrame,
+                     ctx=None) -> pd.DataFrame:
     """
     Pra cada OP, calcula MinutosParada = soma das interseções (merge-overlap)
     entre janelas de produção da OP e paradas da mesma máquina.
+
+    Usa índice por (Filial, Recurso) em vez de merge cartesiano — pra evitar
+    produto cruzado explosivo (10M+ linhas) em datasets reais.
     """
+    def _bater():
+        if ctx is not None:
+            try:
+                ctx.heartbeat()
+            except Exception:
+                pass
+
     if df_oa.empty or df_par.empty:
         return pd.DataFrame(columns=["Filial", "OP", "MinutosParada"])
 
-    # Monta janelas de produção (1 por apontamento válido)
+    # --- Janelas de produção (1 por apontamento válido) ---
+    t = time.monotonic()
     df = df_oa.copy()
     df["Inicio"] = _combine_data_hora(df["H_DataIniRaw"], df["H_HoraIniRaw"])
     df["Fim"] = _combine_data_hora(df["H_DataFinRaw"], df["H_HoraFinRaw"])
     df["RecursoApontado_s"] = df["H_RecursoApontado"].astype(str).str.strip()
     df["Operador_s"] = df["H_Operador"].astype(str).str.strip()
-    df["Filial_s"] = df["O_Filial"].astype(str).str.strip()
     df["Produto_s"] = df["H_Produto"].astype(str).str.rstrip()
 
     j = df[
         (df["Fim"] > df["Inicio"])
         & (df["Operador_s"] != "")
         & (df["RecursoApontado_s"] != "")
-    ][["O_Filial", "O_OP", "Filial_s", "RecursoApontado_s", "Produto_s", "Inicio", "Fim"]]
+    ][["O_Filial", "O_OP", "RecursoApontado_s", "Produto_s", "Inicio", "Fim"]]
     j = j.drop_duplicates()
     j = j.rename(columns={"O_Filial": "Filial", "O_OP": "OP",
                           "RecursoApontado_s": "Recurso", "Produto_s": "Produto"})
-
+    log.warning("[OP_PROD DIAG] paradas.janelas=%d em %.1fs", len(j), time.monotonic() - t)
+    _bater()
     if j.empty:
         return pd.DataFrame(columns=["Filial", "OP", "MinutosParada"])
 
-    # Monta paradas: 1 linha por parada, com Inicio/Fim como datetime
+    # --- Paradas ---
+    t = time.monotonic()
     p = df_par.copy()
     p["Inicio"] = _combine_data_hora(p["DataIniRaw"], p["HoraIniRaw"])
     p["Fim"] = _combine_data_hora(p["DataFinRaw"], p["HoraFinRaw"])
@@ -829,45 +842,82 @@ def _calcular_paradas(df_oa: pd.DataFrame, df_par: pd.DataFrame) -> pd.DataFrame
     p["Filial_s"] = p["Filial"].astype(str).str.strip()
     p = p[p["Fim"] > p["Inicio"]][["Filial_s", "Recurso_s", "Produto_s", "Inicio", "Fim"]]
     p = p.rename(columns={"Filial_s": "Filial", "Recurso_s": "Recurso", "Produto_s": "Produto"})
-
+    log.warning("[OP_PROD DIAG] paradas.paradas=%d em %.1fs", len(p), time.monotonic() - t)
+    _bater()
     if p.empty:
         return pd.DataFrame(columns=["Filial", "OP", "MinutosParada"])
 
-    # Interseção: join janela × parada pela mesma (Filial, Recurso), filtra
-    # produto igual OU produto da parada vazio, e janelas que sobrepõem.
-    jm = j.merge(p, on=["Filial", "Recurso"], suffixes=("_j", "_p"))
-    jm = jm[(jm["Produto_p"] == "") | (jm["Produto_p"] == jm["Produto_j"])]
-    jm = jm[(jm["Inicio_p"] < jm["Fim_j"]) & (jm["Fim_p"] > jm["Inicio_j"])]
-    if jm.empty:
+    # --- Index paradas por (Filial, Recurso) ---
+    # Em vez de merge cartesiano, construímos um dict pra lookup rápido.
+    # Tempo: O(N_paradas). Espaço: O(N_paradas).
+    t = time.monotonic()
+    paradas_idx: dict[tuple, list] = {}
+    for row in p.itertuples(index=False):
+        key = (row.Filial, row.Recurso)
+        paradas_idx.setdefault(key, []).append((row.Inicio, row.Fim, row.Produto))
+    log.warning(
+        "[OP_PROD DIAG] paradas.index=%d chaves em %.1fs",
+        len(paradas_idx), time.monotonic() - t,
+    )
+    _bater()
+
+    # --- Varredura: pra cada janela, encontra interseções com paradas do mesmo recurso ---
+    # Tempo: O(N_janelas × paradas_médias_por_recurso). Muito melhor que N×M.
+    t = time.monotonic()
+    trechos_por_op: dict[tuple, list] = {}
+    total_pares = 0
+    heartbeat_a_cada = 10_000
+    for i, row_j in enumerate(j.itertuples(index=False)):
+        key = (row_j.Filial, row_j.Recurso)
+        paradas_do_recurso = paradas_idx.get(key)
+        if not paradas_do_recurso:
+            continue
+        for p_ini, p_fim, p_prod in paradas_do_recurso:
+            total_pares += 1
+            # Filtro produto: igual ou produto da parada vazio
+            if p_prod != "" and p_prod != row_j.Produto:
+                continue
+            # Filtro sobreposição
+            if p_ini >= row_j.Fim or p_fim <= row_j.Inicio:
+                continue
+            ini = row_j.Inicio if row_j.Inicio > p_ini else p_ini
+            fim = row_j.Fim if row_j.Fim < p_fim else p_fim
+            if fim > ini:
+                op_key = (row_j.Filial, row_j.OP)
+                trechos_por_op.setdefault(op_key, []).append((ini, fim))
+        if (i + 1) % heartbeat_a_cada == 0:
+            _bater()
+    log.warning(
+        "[OP_PROD DIAG] paradas.varredura %d janelas, %d pares, %d OPs com trechos em %.1fs",
+        len(j), total_pares, len(trechos_por_op), time.monotonic() - t,
+    )
+    _bater()
+
+    if not trechos_por_op:
         return pd.DataFrame(columns=["Filial", "OP", "MinutosParada"])
 
-    jm["IntInicio"] = np.maximum(jm["Inicio_j"], jm["Inicio_p"])
-    jm["IntFim"] = np.minimum(jm["Fim_j"], jm["Fim_p"])
-    trechos = jm[["Filial", "OP", "IntInicio", "IntFim"]].drop_duplicates()
-
-    # Merge-overlap por (Filial, OP): soma minutos únicos sem dupla contagem.
-    trechos = trechos.sort_values(["Filial", "OP", "IntInicio", "IntFim"])
-
-    minutos_por_op: dict[tuple, float] = {}
-    chave_atual = (None, None)
-    fim_corrente = None
-    for row in trechos.itertuples(index=False):
-        chave = (row.Filial, row.OP)
-        if chave != chave_atual:
-            chave_atual = chave
-            fim_corrente = None
-            minutos_por_op.setdefault(chave, 0.0)
-        ini_eff = row.IntInicio if fim_corrente is None else max(row.IntInicio, fim_corrente)
-        if row.IntFim > ini_eff:
-            minutos_por_op[chave] += (row.IntFim - ini_eff).total_seconds() / 60.0
-            if fim_corrente is None or row.IntFim > fim_corrente:
-                fim_corrente = row.IntFim
-
-    out = pd.DataFrame(
-        [(f, o, m) for (f, o), m in minutos_por_op.items()],
-        columns=["Filial", "OP", "MinutosParada"],
+    # --- Merge-overlap por (Filial, OP) ---
+    t = time.monotonic()
+    out_data = []
+    for (fil, op), trechos in trechos_por_op.items():
+        # dedup + sort por inicio
+        trechos_s = sorted(set(trechos))
+        total_min = 0.0
+        fim_corrente = None
+        for ini, fim in trechos_s:
+            ini_eff = ini if fim_corrente is None else max(ini, fim_corrente)
+            if fim > ini_eff:
+                total_min += (fim - ini_eff).total_seconds() / 60.0
+                if fim_corrente is None or fim > fim_corrente:
+                    fim_corrente = fim
+        out_data.append((fil, op, total_min))
+    log.warning(
+        "[OP_PROD DIAG] paradas.overlap_merge %d OPs em %.1fs",
+        len(out_data), time.monotonic() - t,
     )
-    return out
+    _bater()
+
+    return pd.DataFrame(out_data, columns=["Filial", "OP", "MinutosParada"])
 
 
 # ============================================================================
