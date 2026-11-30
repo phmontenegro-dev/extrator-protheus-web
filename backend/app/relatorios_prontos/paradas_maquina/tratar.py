@@ -42,7 +42,7 @@ COLS_DATA = [
     "DATA FIM DA PRODUÇÃO",
 ]
 
-COLS_TEMPO = ["TEMPO DE PARADA (MIN)"]
+COLS_TEMPO = ["TEMPO DE PARADA (MIN)", "TEMPO DE PARADA (HORAS)"]
 
 ORDEM_FINAL = [
     "FILIAL",
@@ -52,6 +52,7 @@ ORDEM_FINAL = [
     "HORA INICIAL DA PARADA",
     "HORA FINAL DA PARADA",
     "TEMPO DE PARADA (MIN)",
+    "TEMPO DE PARADA (HORAS)",
     "CÓDIGO DO MOTIVO",
     "MOTIVO DA PARADA",
     "PRODUTO (PARADA)",
@@ -104,11 +105,16 @@ def tratar_dataframe(df: pd.DataFrame) -> pd.DataFrame:
         if col in df.columns:
             df[col] = df[col].apply(_formatar_data)
 
-    # 4) Tempo em minutos com 2 casas decimais e vírgula.
-    for col in COLS_TEMPO:
-        if col in df.columns:
-            valores = pd.to_numeric(df[col], errors="coerce")
-            df[col] = valores.map(lambda x: _formatar_numero(x, 2))
+    # 4) Tempo em minutos: cria a coluna irmã em HORAS (derivada do MIN
+    # numérico) ANTES de formatar o MIN, e depois formata ambas com 2 casas
+    # decimais e vírgula. Ordem no CSV: MIN seguido de HORAS (ORDEM_FINAL).
+    min_col = "TEMPO DE PARADA (MIN)"
+    if min_col in df.columns:
+        minutos_num = pd.to_numeric(df[min_col], errors="coerce")
+        df["TEMPO DE PARADA (HORAS)"] = (minutos_num / 60).map(
+            lambda x: _formatar_numero(x, 2)
+        )
+        df[min_col] = minutos_num.map(lambda x: _formatar_numero(x, 2))
 
     # 5) Ordem final.
     df = df[[c for c in ORDEM_FINAL if c in df.columns]]
