@@ -412,24 +412,40 @@ def _rankear_produtos(movimentos: pd.DataFrame, produtos: pd.DataFrame) -> pd.Da
         prod_fil[["Cod_s", "Filial_s", "Descricao", "Grupo", "UM"]],
         on=["Cod_s", "Filial_s"], how="left",
     )
-    # Fallback genérico
+    # Fallback genérico (Filial em branco)
     m2 = chaves.merge(
         prod_gen[["Cod_s", "Descricao", "Grupo", "UM"]],
         on="Cod_s", how="left", suffixes=("", "_gen"),
+    )
+    # Fallback terciário: QUALQUER linha do código. Pega a de maior Recno.
+    # Cobre o caso do SB1010 compartilhado por empresa (B1_FILIAL="01" por
+    # exemplo) quando o movimento é de filial completa ("0101001") — aí nem
+    # o match específico nem o genérico casam, mas o código existe.
+    prod_qualquer = prod.sort_values("Recno", ascending=False)
+    prod_qualquer = prod_qualquer.drop_duplicates(subset=["Cod_s"], keep="first")
+    m3 = chaves.merge(
+        prod_qualquer[["Cod_s", "Descricao", "Grupo", "UM"]],
+        on="Cod_s", how="left", suffixes=("", "_any"),
     )
 
     out = chaves[["Filial", "Produto"]].copy()
     out["DESCRICAO_PRODUTO"] = m1["Descricao"].values
     mask_null = out["DESCRICAO_PRODUTO"].isna()
     out.loc[mask_null, "DESCRICAO_PRODUTO"] = m2["Descricao"].values[mask_null]
+    mask_null = out["DESCRICAO_PRODUTO"].isna()
+    out.loc[mask_null, "DESCRICAO_PRODUTO"] = m3["Descricao"].values[mask_null]
 
     out["GRUPO_PRODUTO"] = m1["Grupo"].values
     mask_null_g = out["GRUPO_PRODUTO"].isna()
     out.loc[mask_null_g, "GRUPO_PRODUTO"] = m2["Grupo"].values[mask_null_g]
+    mask_null_g = out["GRUPO_PRODUTO"].isna()
+    out.loc[mask_null_g, "GRUPO_PRODUTO"] = m3["Grupo"].values[mask_null_g]
 
     out["UM_PRODUTO"] = m1["UM"].values
     mask_null_u = out["UM_PRODUTO"].isna()
     out.loc[mask_null_u, "UM_PRODUTO"] = m2["UM"].values[mask_null_u]
+    mask_null_u = out["UM_PRODUTO"].isna()
+    out.loc[mask_null_u, "UM_PRODUTO"] = m3["UM"].values[mask_null_u]
 
     # Diagnóstico pós-match
     null_desc = out["DESCRICAO_PRODUTO"].isna().sum()
@@ -477,6 +493,48 @@ def _montar_output(movimentos, desc_por_prod, origens_agregadas, empenhos) -> pd
     # divergir (chaves aqui vs chaves no rank têm que ser idênticas).
     df = movimentos.copy()
 
+    # ============== Redistribuir perda pela OP ==============
+    # No Protheus (PCP), a perda é apontada em registros separados de SH6010
+    # — normalmente com H6_LOTECTL vazio ou com lote "AUTO…" e H6_QTDPROD=0.
+    # Pra mostrar a perda certa por lote, somamos TODA a perda da OP e
+    # redistribuímos proporcional à produção de cada lote real.
+    #
+    # Fórmula:
+    #   total_perda_OP = Σ H6_QTDPERD (todas as linhas da OP)
+    #   total_prod_OP  = Σ H6_QTDPROD (apenas linhas com QtdProd > 0)
+    #   perda_linha    = (QtdProd_linha / total_prod_OP) × total_perda_OP
+    # Garante: Σ perda_linha == total_perda_OP (não perde nem duplica perda).
+    _qprod_bruto = pd.to_numeric(df["QtdProd"], errors="coerce").fillna(0)
+    _qperd_bruto = pd.to_numeric(df["QtdPerd"], errors="coerce").fillna(0)
+
+    totais_op = (
+        pd.DataFrame({
+            "Filial": df["Filial"].values,
+            "OP": df["OP"].values,
+            "_qprod": _qprod_bruto.values,
+            "_qperd": _qperd_bruto.values,
+        })
+        .groupby(["Filial", "OP"], sort=False, as_index=False)
+        .agg(
+            total_qprod_op=pd.NamedAgg("_qprod",
+                                       lambda s: s[s > 0].sum()),
+            total_qperd_op=pd.NamedAgg("_qperd", "sum"),
+        )
+    )
+    df = df.merge(totais_op, on=["Filial", "OP"], how="left")
+
+    # Agora filtra: só mantém linhas com produção real.
+    # Linhas "só de perda" (QtdProd=0 e geralmente sem lote ou com lote AUTO)
+    # já tiveram sua perda somada em total_qperd_op e viram parte do rateio.
+    log.warning(
+        "[FSC DIAG] perda_por_op: antes_filtro=%d linhas", len(df),
+    )
+    mask_producao = pd.to_numeric(df["QtdProd"], errors="coerce").fillna(0) > 0
+    df = df[mask_producao].reset_index(drop=True)
+    log.warning(
+        "[FSC DIAG] perda_por_op: depois_filtro=%d linhas", len(df),
+    )
+
     # Merge descrição do produto
     df = df.merge(desc_por_prod, on=["Filial", "Produto"], how="left")
 
@@ -499,7 +557,19 @@ def _montar_output(movimentos, desc_por_prod, origens_agregadas, empenhos) -> pd
 
     # Cálculos numéricos
     qprod = pd.to_numeric(df["QtdProd"], errors="coerce")
-    qperd = pd.to_numeric(df["QtdPerd"], errors="coerce").fillna(0)
+    # qperd agora é a parte RATEADA da perda total da OP, proporcional à
+    # produção de cada lote. Se total_qprod_op for 0 ou NaN, cai pra qperd
+    # original da linha (caso degenerado — não deveria acontecer pós-filtro).
+    _qperd_linha = pd.to_numeric(df["QtdPerd"], errors="coerce").fillna(0)
+    _total_prod_op = pd.to_numeric(df["total_qprod_op"], errors="coerce").fillna(0)
+    _total_perd_op = pd.to_numeric(df["total_qperd_op"], errors="coerce").fillna(0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        qperd_rateada = np.where(
+            _total_prod_op > 0,
+            (qprod.fillna(0) / _total_prod_op) * _total_perd_op,
+            _qperd_linha,
+        )
+    qperd = pd.Series(qperd_rateada, index=df.index)
     qemp = pd.to_numeric(df.get("QUANTIDADE_EMPENHADA"), errors="coerce")
 
     # Conversão TN → KG (×1000) quando UM do produto for "TN". Afeta só os
