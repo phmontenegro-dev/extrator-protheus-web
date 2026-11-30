@@ -36,6 +36,71 @@ from app.oracle import get_oracle_connection
 log = logging.getLogger(__name__)
 
 
+# Tamanho do batch de fetchmany. Mesma lógica do CT2010 — libera o GIL
+# entre lotes e bate heartbeat.
+_FETCH_BATCH = 5_000
+
+
+def _read_sql_com_heartbeat(conn, sql: str, params: dict | None, ctx, nome: str):
+    """
+    Substitui pd.read_sql(sql, conn, params=params) com fetchmany manual +
+    heartbeat entre cada batch. Mesma estratégia que destravou o CT2010.
+    """
+    cur = conn.cursor()
+    try:
+        cur.arraysize = _FETCH_BATCH
+        cur.prefetchrows = _FETCH_BATCH + 1
+    except Exception:
+        pass
+    t_exec = time.monotonic()
+    cur.execute(sql, params or {})
+    colunas = [d[0] for d in cur.description] if cur.description else []
+    log.warning(
+        "[OP_PROD DIAG] %s.execute() voltou em %.1fs (%d colunas)",
+        nome, time.monotonic() - t_exec, len(colunas),
+    )
+    if ctx is not None:
+        try:
+            ctx.heartbeat()
+        except Exception:
+            pass
+
+    batches = []
+    total = 0
+    batch_num = 0
+    t_fetch = time.monotonic()
+    while True:
+        t_batch = time.monotonic()
+        lote = cur.fetchmany(_FETCH_BATCH)
+        dt = time.monotonic() - t_batch
+        if not lote:
+            break
+        batch_num += 1
+        total += len(lote)
+        batches.append(lote)
+        if dt > 5.0 or batch_num % 20 == 0:
+            log.warning(
+                "[OP_PROD DIAG] %s.fetchmany #%d: %d linhas em %.2fs (acumulado: %d / %.1fs)",
+                nome, batch_num, len(lote), dt, total, time.monotonic() - t_fetch,
+            )
+        if ctx is not None:
+            try:
+                ctx.heartbeat()
+            except Exception:
+                pass
+    log.warning(
+        "[OP_PROD DIAG] %s.fetch total: %d batches / %d linhas / %.1fs",
+        nome, batch_num, total, time.monotonic() - t_fetch,
+    )
+
+    if batches:
+        linhas = [row for lote in batches for row in lote]
+        df = pd.DataFrame(linhas, columns=colunas)
+    else:
+        df = pd.DataFrame(columns=colunas)
+    return df
+
+
 # ============================================================================
 # Queries SQL — cada uma é indexada e simples. Nenhuma tem CASE WHEN
 # aninhado, OUTER APPLY, nem agregações pesadas.
@@ -330,40 +395,40 @@ def extrair_op_produtivo(
     conn = get_oracle_connection()
     try:
         t = time.monotonic()
-        df_oa = pd.read_sql(_SQL_ORDENS_APONT, conn, params=params)
+        df_oa = _read_sql_com_heartbeat(conn, _SQL_ORDENS_APONT, params, ctx, "sql.ordens_apontamentos")
         _marco("sql.ordens_apontamentos", t, len(df_oa))
         _bater()
 
         t = time.monotonic()
-        df_ord_todas = pd.read_sql(_SQL_ORDENS_SEM_APONT, conn, params=params)
+        df_ord_todas = _read_sql_com_heartbeat(conn, _SQL_ORDENS_SEM_APONT, params, ctx, "sql.ordens_todas")
         _marco("sql.ordens_todas", t, len(df_ord_todas))
         _bater()
 
         t = time.monotonic()
-        df_prod = pd.read_sql(_SQL_PRODUTOS, conn)
+        df_prod = _read_sql_com_heartbeat(conn, _SQL_PRODUTOS, None, ctx, "sql.produtos")
         _marco("sql.produtos", t, len(df_prod))
         _bater()
 
         t = time.monotonic()
-        df_emp = pd.read_sql(_SQL_EMPENHOS, conn, params=params)
+        df_emp = _read_sql_com_heartbeat(conn, _SQL_EMPENHOS, params, ctx, "sql.empenhos")
         _marco("sql.empenhos", t, len(df_emp))
         _bater()
 
         t = time.monotonic()
-        df_par = pd.read_sql(_SQL_PARADAS, conn)
+        df_par = _read_sql_com_heartbeat(conn, _SQL_PARADAS, None, ctx, "sql.paradas")
         _marco("sql.paradas", t, len(df_par))
         _bater()
 
         t = time.monotonic()
-        df_sg2 = pd.read_sql(_SQL_SG2, conn)
+        df_sg2 = _read_sql_com_heartbeat(conn, _SQL_SG2, None, ctx, "sql.sg2")
         _marco("sql.sg2", t, len(df_sg2))
 
         t = time.monotonic()
-        df_sh1 = pd.read_sql(_SQL_SH1, conn)
+        df_sh1 = _read_sql_com_heartbeat(conn, _SQL_SH1, None, ctx, "sql.sh1")
         _marco("sql.sh1", t, len(df_sh1))
 
         t = time.monotonic()
-        df_sa1 = pd.read_sql(_SQL_SA1, conn)
+        df_sa1 = _read_sql_com_heartbeat(conn, _SQL_SA1, None, ctx, "sql.sa1")
         _marco("sql.sa1", t, len(df_sa1))
     finally:
         conn.close()
