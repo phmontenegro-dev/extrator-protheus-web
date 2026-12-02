@@ -132,15 +132,13 @@ def _separar_nf_serie(valor):
     return to_str_sem_decimal(s), ""
 
 
-def _extrair_expresso(data_inicio, data_fim) -> pd.DataFrame:
+def _extrair_expresso() -> pd.DataFrame:
+    # EXPRESSO é histórico fechado — sempre entra inteiro. Ver comentário
+    # no sc2_op_consolidado.
     df = carregar_entradas()
     if df.empty:
         return pd.DataFrame(columns=COLUNAS_FINAIS)
-
-    df = filtrar_por_data(df, "Data", data_inicio, data_fim)
-    log.warning("[SD1 DIAG] expresso pós-filtro: %d linhas", len(df))
-    if df.empty:
-        return pd.DataFrame(columns=COLUNAS_FINAIS)
+    log.warning("[SD1 DIAG] expresso: %d linhas (histórico completo)", len(df))
 
     # Separa NF/Série
     nfs_series = df["N. Fiscal/Série"].apply(_separar_nf_serie)
@@ -175,7 +173,7 @@ def _extrair_expresso(data_inicio, data_fim) -> pd.DataFrame:
 def extrair_sd1_compras(data_inicio: str, data_fim: str, ctx=None) -> pd.DataFrame:
     df_p = _extrair_protheus(data_inicio, data_fim, ctx)
     bater_heartbeat(ctx)
-    df_e = _extrair_expresso(data_inicio, data_fim)
+    df_e = _extrair_expresso()
     bater_heartbeat(ctx)
     log.warning("[SD1 DIAG] unificado: %d protheus + %d expresso",
                 len(df_p), len(df_e))

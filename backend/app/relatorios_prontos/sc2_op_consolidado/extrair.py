@@ -166,16 +166,15 @@ def _extrair_protheus(data_inicio, data_fim, ctx) -> pd.DataFrame:
     return df[COLUNAS_FINAIS]
 
 
-def _extrair_expresso(data_inicio, data_fim) -> pd.DataFrame:
+def _extrair_expresso() -> pd.DataFrame:
+    # EXPRESSO é histórico fechado (01/10/2024 a 30/09/2025) — sempre entra
+    # inteiro no relatório, sem filtrar por período. Pedro confirmou que o
+    # arquivo não muda mais, então não faz sentido descartar linhas por
+    # data pedida no front.
     df = carregar_op_consolidado()
     if df.empty:
         return pd.DataFrame(columns=COLUNAS_FINAIS)
-
-    # Filtra pelo mesmo período (coluna Encerramento do EXPRESSO)
-    df = filtrar_por_data(df, "Encerramento", data_inicio, data_fim)
-    log.warning("[SC2 DIAG] expresso pós-filtro: %d linhas", len(df))
-    if df.empty:
-        return pd.DataFrame(columns=COLUNAS_FINAIS)
+    log.warning("[SC2 DIAG] expresso: %d linhas (histórico completo)", len(df))
 
     # Reset do índice do df filtrado — senão alinhamento com o out novo
     # (RangeIndex 0..N) desconfigura as primeiras linhas.
@@ -202,7 +201,7 @@ def _extrair_expresso(data_inicio, data_fim) -> pd.DataFrame:
 def extrair_sc2_op_consolidado(data_inicio: str, data_fim: str, ctx=None) -> pd.DataFrame:
     df_p = _extrair_protheus(data_inicio, data_fim, ctx)
     bater_heartbeat(ctx)
-    df_e = _extrair_expresso(data_inicio, data_fim)
+    df_e = _extrair_expresso()
     bater_heartbeat(ctx)
     log.warning("[SC2 DIAG] unificado: %d protheus + %d expresso", len(df_p), len(df_e))
     if df_p.empty and df_e.empty:

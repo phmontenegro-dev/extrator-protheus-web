@@ -43,7 +43,7 @@ log = logging.getLogger(__name__)
 _SQL_PROTHEUS = """
 WITH APONTAMENTOS AS (
     SELECT
-        H6.H6_FILIAL, H6.H6_OP, H6.H6_OPERAC, H6.H6_PRODUTO,
+        H6.H6_FILIAL, H6.H6_OP, H6.H6_PRODUTO,
         H6.H6_LOTECTL, H6.H6_NUMLOTE, H6.H6_XLOTELI,
         H6.H6_QTDPROD, H6.H6_DTAPONT, H6.R_E_C_N_O_
     FROM SH6010 H6
@@ -70,7 +70,6 @@ PRODUTOS AS (
 SELECT
     RTRIM(A.H6_FILIAL) AS "FILIAL",
     RTRIM(A.H6_OP) AS "OP",
-    RTRIM(A.H6_OPERAC) AS "OPERACAO",
     RTRIM(A.H6_PRODUTO) AS "CODIGO_PRODUTO",
     RTRIM(P.B1_DESC) AS "DESCRICAO_PRODUTO",
     RTRIM(P.B1_GRUPO) AS "GRUPO_PRODUTO",
@@ -94,7 +93,7 @@ INNER JOIN PRODUTOS P
 
 
 COLUNAS_FINAIS = [
-    "SISTEMA", "FILIAL", "OP", "OPERACAO", "CODIGO_PRODUTO",
+    "SISTEMA", "FILIAL", "OP", "CODIGO_PRODUTO",
     "DESCRICAO_PRODUTO", "GRUPO_PRODUTO", "UNIDADE_MEDIDA",
     "LOTE_APONTADO", "LOTE_LIDO", "QUANTIDADE", "QUANTIDADE_KG",
     "DATA_ENCERRAMENTO",
@@ -130,21 +129,19 @@ def _extrair_protheus(data_inicio, data_fim, ctx) -> pd.DataFrame:
     for col in ["QUANTIDADE", "QUANTIDADE_KG"]:
         s = pd.to_numeric(df[col], errors="coerce")
         df[col] = s.apply(lambda x: _fmt_num_br(x, 3))
-    for col in ["LOTE_APONTADO", "LOTE_LIDO", "OPERACAO"]:
+    for col in ["LOTE_APONTADO", "LOTE_LIDO"]:
         if col in df.columns:
             df[col] = df[col].fillna("").astype(str).str.strip()
     return df[COLUNAS_FINAIS]
 
 
-def _extrair_expresso(data_inicio, data_fim) -> pd.DataFrame:
+def _extrair_expresso() -> pd.DataFrame:
+    # EXPRESSO é histórico fechado — sempre entra inteiro. Ver comentário
+    # no sc2_op_consolidado.
     df = carregar_op_lote()
     if df.empty:
         return pd.DataFrame(columns=COLUNAS_FINAIS)
-
-    df = filtrar_por_data(df, "Encerramento", data_inicio, data_fim)
-    log.warning("[SH6 DIAG] expresso pós-filtro: %d linhas", len(df))
-    if df.empty:
-        return pd.DataFrame(columns=COLUNAS_FINAIS)
+    log.warning("[SH6 DIAG] expresso: %d linhas (histórico completo)", len(df))
 
     # Qtde do EXPRESSO vem em TN (igual OP_CONSOLIDADO). Converte pra KG
     # com a unidade — se Unidade=TN, × 1000; se KG, mantém; outros → vazio.
@@ -157,7 +154,6 @@ def _extrair_expresso(data_inicio, data_fim) -> pd.DataFrame:
     out["SISTEMA"] = ["EXPRESSO"] * len(df)
     out["FILIAL"] = "0101001"
     out["OP"] = coluna_sem_decimal(df["O.P."])
-    out["OPERACAO"] = ""
     out["CODIGO_PRODUTO"] = coluna_sem_decimal(df["Produto"])
     out["DESCRICAO_PRODUTO"] = df["Descrição do Produto"].fillna("").astype(str).str.strip().values
     out["GRUPO_PRODUTO"] = ""
@@ -173,7 +169,7 @@ def _extrair_expresso(data_inicio, data_fim) -> pd.DataFrame:
 def extrair_sh6_lotes_apontados(data_inicio: str, data_fim: str, ctx=None) -> pd.DataFrame:
     df_p = _extrair_protheus(data_inicio, data_fim, ctx)
     bater_heartbeat(ctx)
-    df_e = _extrair_expresso(data_inicio, data_fim)
+    df_e = _extrair_expresso()
     bater_heartbeat(ctx)
     log.warning("[SH6 DIAG] unificado: %d protheus + %d expresso",
                 len(df_p), len(df_e))
