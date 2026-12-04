@@ -51,7 +51,7 @@ WITH ORDENS AS (
     WHERE C2.D_E_L_E_T_ = ' '
       AND TRIM(C2.C2_OP) IS NOT NULL
       AND C2.C2_DATRF BETWEEN :data_inicio AND :data_fim
-      AND C2.C2_FILIAL = '0101001'
+      AND C2.C2_FILIAL IN ('0101001', '0101002')
 ),
 PRODUTOS AS (
     SELECT
@@ -182,7 +182,9 @@ def _extrair_expresso() -> pd.DataFrame:
 
     out = pd.DataFrame()
     out["SISTEMA"] = ["EXPRESSO"] * len(df)
-    out["FILIAL"] = "0101001"
+    # A partir da versão atual do Excel, o EXPRESSO carrega a coluna "Filial"
+    # (strings "0101001" ou "0101002"). Antes era hardcoded "0101001".
+    out["FILIAL"] = df["Filial"].astype(str).str.strip().values
     out["OP"] = coluna_sem_decimal(df["O.P."])
     out["CODIGO_PRODUTO"] = coluna_sem_decimal(df["Produto"])
     out["DESCRICAO_PRODUTO"] = df["Descrição do Produto"].fillna("").astype(str).str.strip().values

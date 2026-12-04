@@ -68,7 +68,7 @@ WHERE SD1.D_E_L_E_T_ = ' '
   AND SB1.D_E_L_E_T_ = ' '
   AND SB1.B1_GRUPO = '0015'
   AND SD1.D1_TES <> '116'
-  AND SD1.D1_FILIAL IN ('0101001','0101006')
+  AND SD1.D1_FILIAL IN ('0101001','0101002','0101006')
   AND SD1.D1_EMISSAO BETWEEN :data_inicio AND :data_fim
 """
 
@@ -152,7 +152,9 @@ def _extrair_expresso() -> pd.DataFrame:
 
     out = pd.DataFrame()
     out["SISTEMA"] = ["EXPRESSO"] * len(df)
-    out["FILIAL"] = "0101001"
+    # A partir da versão atual do Excel, o EXPRESSO carrega a coluna "Filial"
+    # (strings "0101001" ou "0101002"). Antes era hardcoded "0101001".
+    out["FILIAL"] = df["Filial"].astype(str).str.strip().values
     out["NUMERO_NF"] = nfs.values
     out["SERIE"] = series.values
     out["ITEM_NF_COMPRA"] = ""  # EXPRESSO não tem

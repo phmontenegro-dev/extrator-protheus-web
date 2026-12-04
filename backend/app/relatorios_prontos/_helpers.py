@@ -44,10 +44,18 @@ def _ler_xlsx(path: Path) -> pd.DataFrame:
         log.warning("[EXPRESSO] arquivo não encontrado: %s — ignorando", path)
         return pd.DataFrame()
     try:
-        # engine openpyxl é o default pra .xlsx. data_only=True no openpyxl
-        # (via engine_kwargs) pega valores computados de fórmulas, não a
-        # fórmula em si. Pandas 2.x aceita engine_kwargs.
-        df = pd.read_excel(path, engine="openpyxl")
+        # engine openpyxl é o default pra .xlsx. `dtype={"Filial": str}`
+        # força a coluna Filial a vir como string e preservar os zeros à
+        # esquerda — o Protheus usa "0101001", openpyxl por default lê
+        # células formatadas como número e descarta o 0 inicial.
+        df = pd.read_excel(path, engine="openpyxl", dtype={"Filial": str})
+        # Normaliza strip pra tirar espaços e remove sufixo ".0" se vier assim
+        # (caso raro em versões antigas do Excel).
+        if "Filial" in df.columns:
+            df["Filial"] = (
+                df["Filial"].fillna("").astype(str).str.strip()
+                .str.replace(r"\.0$", "", regex=True)
+            )
         log.info("[EXPRESSO] lido %s (%d linhas, %d colunas)", path.name, len(df), len(df.columns))
         return df
     except Exception:
