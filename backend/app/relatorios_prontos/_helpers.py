@@ -234,3 +234,20 @@ def to_str_sem_decimal(v) -> str:
 def coluna_sem_decimal(serie) -> list[str]:
     """Aplica to_str_sem_decimal numa Series e devolve uma lista alinhada."""
     return [to_str_sem_decimal(v) for v in serie]
+
+
+def concat_unicos(serie, sep: str = ", ") -> str:
+    """Concatena valores únicos não-vazios de uma iterável, preservando a
+    ordem de primeira aparição. Pula None, NaN e strings vazias/"nan"."""
+    vistos: list[str] = []
+    for v in serie:
+        if v is None:
+            continue
+        if isinstance(v, float) and pd.isna(v):
+            continue
+        s = str(v).strip()
+        if not s or s.lower() in ("nan", "none"):
+            continue
+        if s not in vistos:
+            vistos.append(s)
+    return sep.join(vistos)
