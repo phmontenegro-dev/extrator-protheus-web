@@ -330,27 +330,36 @@ def _agregar_sd1_por_lote(sd1: pd.DataFrame) -> pd.DataFrame:
     return g
 
 
+def _s(valor) -> str:
+    """Normaliza pra string: NaN/None/'nan' viram '', demais vira str strip."""
+    if valor is None:
+        return ""
+    if isinstance(valor, float) and pd.isna(valor):
+        return ""
+    s = str(valor).strip()
+    if s.lower() in ("nan", "none"):
+        return ""
+    return s
+
+
 def _classificar(row) -> tuple[int, str]:
     """
     Aplica a árvore de decisão das 6 situações a uma linha de venda já
     enriquecida com SH6 e SD1.
     """
-    lote = (row.get("Lote na NF") or "").strip()
+    lote = _s(row.get("Lote na NF"))
     if not lote:
         return 6, SITUACOES[6]
 
-    tem_op = bool((row.get("OPs") or "").strip())
-    lotes_lidos = (row.get("Lote de origem") or "").strip()
-    tem_lote_lido = bool(lotes_lidos)
+    tem_op = bool(_s(row.get("OPs")))
+    tem_lote_lido = bool(_s(row.get("Lote de origem")))
 
     # Entrada do lote lido (via SH6) em SD1
-    sd1_do_lote_lido = row.get("_NFS_LOTE_LIDO") or ""
-    tem_sd1_por_lote_lido = bool(sd1_do_lote_lido.strip())
+    tem_sd1_por_lote_lido = bool(_s(row.get("_NFS_LOTE_LIDO")))
     tem_forn_lote_lido = bool(row.get("_TEM_FORN_LOTE_LIDO"))
 
     # Entrada direta pelo próprio lote da NF
-    sd1_do_lote_direto = row.get("_NFS_LOTE_DIRETO") or ""
-    tem_sd1_direto = bool(sd1_do_lote_direto.strip())
+    tem_sd1_direto = bool(_s(row.get("_NFS_LOTE_DIRETO")))
 
     if tem_op:
         if tem_lote_lido and tem_sd1_por_lote_lido:
@@ -399,7 +408,7 @@ def _ponto_de_quebra(row) -> str:
     if cod == 1:
         return ""   # rastreio feliz
     base = SITUACOES[cod].split(". ", 1)[-1]
-    tipo = (row.get("Tipo de origem") or "").strip()
+    tipo = _s(row.get("Tipo de origem"))
     if tipo and tipo != "Fornecedor":
         return f"{base} ({tipo})"
     return base
@@ -491,8 +500,14 @@ def extrair_fsc_consolidado_nf(data_inicio: str, data_fim: str, ctx=None) -> pd.
     # fornecedor" já seria derivado da flag TEM_FORNECEDOR do PRIMEIRO
     # match encontrado — cobertura simples e previsível).
     def _primeiro(valor):
-        s = (valor or "")
-        if not s:
+        # LEFT JOIN sem match devolve NaN (float) — precisa tolerar isso,
+        # NaN é truthy em Python então `(valor or "")` não resolve.
+        if valor is None:
+            return ""
+        if isinstance(valor, float) and pd.isna(valor):
+            return ""
+        s = str(valor).strip()
+        if not s or s.lower() in ("nan", "none"):
             return ""
         return s.split(",")[0].strip()
     df["_PRIM_LOTE_LIDO"] = df["LOTES_LIDOS"].apply(_primeiro)
