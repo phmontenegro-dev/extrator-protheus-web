@@ -13,6 +13,7 @@ from app.models.area import Area
 from app.models.relatorio_area import RelatorioArea
 from app.models.job import JobExtracao
 from app.models.agendamento import Agendamento, AgendamentoExecucao
+from app.models.query_salva import QuerySalva
 
 __all__ = [
     "Usuario",
@@ -24,4 +25,5 @@ __all__ = [
     "JobExtracao",
     "Agendamento",
     "AgendamentoExecucao",
+    "QuerySalva",
 ]

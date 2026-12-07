@@ -20,6 +20,7 @@ from app.routers import (
     auth,
     health,
     jobs,
+    queries_salvas,
     relatorio_livre,
     relatorios,
     sql_livre,
@@ -62,6 +63,7 @@ app.include_router(auth.router)
 app.include_router(relatorios.router)
 app.include_router(relatorio_livre.router)
 app.include_router(sql_livre.router)
+app.include_router(queries_salvas.router)
 app.include_router(jobs.router)
 app.include_router(agendamentos.router)
 app.include_router(admin.router)
