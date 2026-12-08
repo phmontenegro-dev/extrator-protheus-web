@@ -3,7 +3,7 @@ import CodeMirror from '@uiw/react-codemirror'
 import { sql, PostgreSQL } from '@codemirror/lang-sql'
 import { keymap, EditorView } from '@codemirror/view'
 import { Prec } from '@codemirror/state'
-import { oneDark } from '@codemirror/theme-one-dark'
+import { technocoatTheme } from './sqlEditorTheme'
 
 /**
  * Editor SQL baseado em CodeMirror 6.
@@ -13,10 +13,9 @@ import { oneDark } from '@codemirror/theme-one-dark'
  *     também o Oracle, que é o alvo real do backend)
  *   - Ctrl+Enter / Cmd+Enter dispara `onRun`
  *   - Line numbers, bracket matching, word wrap configurável
- *   - Tema one-dark SEMPRE, mesmo no light mode do app — o default do
- *     CodeMirror é fundo claro com cores de highlight projetadas pra fundo
- *     claro, mas aqui a paleta do app usa texto branco/claro que fica
- *     ilegível em fundo claro. Fixar escuro resolve isso.
+ *   - Tema Technocoat (fundo black olive + verde Technocoat pros keywords),
+ *     sempre escuro, mesmo no light mode do app. Combina com o resto da
+ *     UI em vez do cinza-azulado genérico do one-dark.
  *
  * Preparação pra futuro: pra ligar autocomplete de tabelas Protheus, basta
  * expor o `schema` do dialeto SQL — vem pronto do pacote, só precisa de um
@@ -45,7 +44,10 @@ export default function SqlEditor({
     const exts = [
       sql({ dialect: PostgreSQL, upperCaseKeywords: true }),
       EditorView.lineWrapping,
-      oneDark,   // Tema escuro fixo — ver comentário no topo do arquivo.
+      // NÃO passar oneDark aqui — ele é passado como prop `theme`
+      // separada abaixo. Quando passamos como extension, o
+      // @uiw/react-codemirror ainda aplica o tema light default por cima,
+      // e o resultado é só gutter escuro com fundo claro.
     ]
     if (onRun) {
       // Prec.highest pra Ctrl+Enter não ser engolido por outros bindings
@@ -76,6 +78,7 @@ export default function SqlEditor({
         height={typeof height === 'number' ? `${height}px` : height}
         editable={!disabled}
         readOnly={disabled}
+        theme={technocoatTheme}
         extensions={extensions}
         basicSetup={{
           lineNumbers: true,
