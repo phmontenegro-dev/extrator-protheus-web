@@ -35,16 +35,12 @@ import { cn } from '../lib/utils'
 /**
  * Tela de execução de SQL livre + biblioteca de queries salvas do usuário.
  *
- * Layout:
- *   - Sidebar esquerda: lista das queries do próprio usuário + "Nova".
- *   - Direita: editor CodeMirror 6 (syntax highlight SQL) + nome/descrição,
- *     botões Salvar / Formatar / Executar / Baixar CSV, resultado abaixo.
- *
- * Fluxo:
- *   1. Usuário escreve um SELECT no editor (ou abre uma query salva)
- *   2. Executar → POST /sql-livre/executar → preview (até 500 linhas)
- *   3. Baixar CSV completo → enfileira um job
- *   4. Salvar → cria/atualiza a query no banco (visível só pro autor)
+ * Layout (uma coluna, empilhado):
+ *   1. "Minhas queries" — lista horizontal de chips no topo (abre/exclui)
+ *   2. Campos Nome + Descrição
+ *   3. Editor CodeMirror 6 (syntax highlight SQL, tema escuro)
+ *   4. Botões: Executar / Baixar CSV / Formatar / Salvar
+ *   5. Erro (se houver) + tabela de preview
  */
 
 const LIMITE_PREVIEW_DEFAULT = 500
@@ -58,7 +54,6 @@ export default function CodigoSql() {
   const [nome, setNome] = useState('')
   const [descricao, setDescricao] = useState('')
   const [queryAtualId, setQueryAtualId] = useState<number | null>(null)
-  // Baseline pra calcular "dirty" (se mudou desde o último save/open).
   const [baseline, setBaseline] = useState<{ sql: string; nome: string; descricao: string } | null>(null)
 
   // ---- Estado da execução ----
@@ -74,7 +69,6 @@ export default function CodigoSql() {
 
   const inputNomeRef = useRef<HTMLInputElement | null>(null)
 
-  // Recarrega a biblioteca ao montar e após cada CRUD.
   const recarregarBiblioteca = useCallback(async () => {
     setCarregandoBiblioteca(true)
     try {
@@ -104,7 +98,6 @@ export default function CodigoSql() {
     )
   }, [sql, nome, descricao, baseline])
 
-  // ---- Executar ----
   const executar = useCallback(async () => {
     if (!sql.trim()) {
       setErro('Digite um SQL antes de executar.')
@@ -134,7 +127,6 @@ export default function CodigoSql() {
     }
   }, [sql, toast])
 
-  // ---- Baixar CSV completo (via job) ----
   const baixar = async () => {
     if (!sql.trim()) {
       setErro('Digite um SQL antes de baixar.')
@@ -158,12 +150,11 @@ export default function CodigoSql() {
     }
   }
 
-  // ---- Formatar SQL ----
   const formatar = () => {
     if (!sql.trim()) return
     try {
       const formatado = formatSql(sql, {
-        language: 'plsql',   // melhor opção pra Oracle no sql-formatter
+        language: 'plsql',
         tabWidth: 2,
         keywordCase: 'upper',
         linesBetweenQueries: 2,
@@ -178,7 +169,6 @@ export default function CodigoSql() {
     }
   }
 
-  // ---- CRUD da biblioteca ----
   const novaQuery = () => {
     if (dirty && !confirm('Há alterações não salvas no editor. Descartar?')) return
     setSql('')
@@ -250,12 +240,12 @@ export default function CodigoSql() {
     }
   }
 
-  const excluir = async (q: QuerySalvaResumo) => {
+  const excluir = async (q: QuerySalvaResumo, e: React.MouseEvent) => {
+    e.stopPropagation()
     if (!confirm(`Excluir a query "${q.nome}"? Isso não pode ser desfeito.`)) return
     try {
       await excluirQuerySalva(q.id)
       if (q.id === queryAtualId) {
-        // Se apagou a aberta, limpa pra "nova"
         setSql('')
         setNome('')
         setDescricao('')
@@ -274,7 +264,7 @@ export default function CodigoSql() {
   }
 
   return (
-    <div className="mx-auto max-w-7xl px-4 md:px-6 py-6 md:py-8">
+    <div className="mx-auto max-w-6xl px-6 py-8 md:py-10">
       <button
         onClick={() => navigate('/menu')}
         className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground mb-6"
@@ -283,7 +273,7 @@ export default function CodigoSql() {
         <span>Menu</span>
       </button>
 
-      <div className="mb-5">
+      <div className="mb-6">
         <div className="flex items-center gap-3 mb-2">
           <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-primary text-primary-foreground">
             <TerminalSquare className="h-5 w-5" />
@@ -302,216 +292,217 @@ export default function CodigoSql() {
         </p>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-[260px_1fr] gap-4">
-        {/* ============ Sidebar: minhas queries ============ */}
-        <aside className="md:sticky md:top-4 md:self-start">
-          <Card className="p-0 overflow-hidden">
-            <div className="flex items-center justify-between px-3 py-2 border-b border-border bg-muted">
-              <div className="flex items-center gap-2 text-sm font-semibold">
-                <FileCode2 className="h-4 w-4 text-primary" />
-                Minhas queries
-              </div>
-              <Button size="sm" variant="ghost" onClick={novaQuery} title="Nova query">
-                <Plus className="h-4 w-4" />
-              </Button>
-            </div>
-            <div className="max-h-[70vh] overflow-y-auto">
-              {carregandoBiblioteca ? (
-                <div className="p-4 text-xs text-muted-foreground">Carregando…</div>
-              ) : biblioteca.length === 0 ? (
-                <div className="p-4 text-xs text-muted-foreground">
-                  Você ainda não salvou nenhuma query.
-                </div>
-              ) : (
-                <ul className="divide-y divide-border">
-                  {biblioteca.map((q) => {
-                    const ativa = q.id === queryAtualId
-                    return (
-                      <li
-                        key={q.id}
-                        className={cn(
-                          'group flex items-start gap-2 px-3 py-2 text-sm hover:bg-muted/50 cursor-pointer',
-                          ativa && 'bg-primary/5 border-l-2 border-l-primary',
-                        )}
-                        onClick={() => abrir(q.id)}
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="font-medium truncate">{q.nome}</div>
-                          {q.descricao && (
-                            <div className="text-xs text-muted-foreground truncate">
-                              {q.descricao}
-                            </div>
-                          )}
-                        </div>
-                        <button
-                          onClick={(e) => { e.stopPropagation(); excluir(q) }}
-                          className="opacity-0 group-hover:opacity-100 shrink-0 p-1 rounded hover:bg-destructive/10 text-muted-foreground hover:text-destructive"
-                          title="Excluir"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </li>
-                    )
-                  })}
-                </ul>
-              )}
-            </div>
-          </Card>
-        </aside>
+      {/* ====== Minhas queries — barra horizontal no topo ====== */}
+      <Card className="p-0 overflow-hidden mb-4">
+        <div className="flex items-center justify-between px-4 py-2 border-b border-border bg-muted">
+          <div className="flex items-center gap-2 text-sm font-semibold">
+            <FileCode2 className="h-4 w-4 text-primary" />
+            Minhas queries
+            {biblioteca.length > 0 && (
+              <span className="text-xs text-muted-foreground font-normal">
+                ({biblioteca.length})
+              </span>
+            )}
+          </div>
+          <Button size="sm" variant="ghost" onClick={novaQuery} title="Nova query">
+            <Plus className="h-4 w-4" />
+            Nova
+          </Button>
+        </div>
 
-        {/* ============ Editor + resultado ============ */}
-        <div>
-          {/* Nome + descrição */}
-          <Card className="p-3 mb-3 space-y-2">
-            <div className="flex items-center gap-2">
-              <input
-                ref={inputNomeRef}
-                value={nome}
-                onChange={(e) => setNome(e.target.value)}
-                placeholder="Nome da query (obrigatório pra salvar)"
-                className="flex-1 bg-transparent border-b border-border focus:border-primary outline-none px-1 py-1 text-sm"
-                disabled={salvando}
-              />
-              {queryAtualId != null && (
-                <span className="text-xs text-muted-foreground">
-                  #{queryAtualId}{dirty && ' · *'}
+        {carregandoBiblioteca ? (
+          <div className="px-4 py-3 text-xs text-muted-foreground">Carregando…</div>
+        ) : biblioteca.length === 0 ? (
+          <div className="px-4 py-3 text-xs text-muted-foreground">
+            Você ainda não salvou nenhuma query. Escreva um SQL abaixo, dê um nome e clique em "Salvar".
+          </div>
+        ) : (
+          <div className="flex gap-2 overflow-x-auto px-3 py-2">
+            {biblioteca.map((q) => {
+              const ativa = q.id === queryAtualId
+              return (
+                <button
+                  key={q.id}
+                  onClick={() => abrir(q.id)}
+                  className={cn(
+                    'group shrink-0 flex items-center gap-2 px-3 py-1.5 rounded-md border text-sm transition',
+                    ativa
+                      ? 'border-primary bg-primary/10 text-foreground'
+                      : 'border-border hover:border-primary/50 hover:bg-muted/50',
+                  )}
+                  title={q.descricao || q.nome}
+                >
+                  <span className="truncate max-w-[200px] font-medium">{q.nome}</span>
+                  <span
+                    role="button"
+                    aria-label="Excluir"
+                    onClick={(e) => excluir(q, e)}
+                    className="opacity-0 group-hover:opacity-100 shrink-0 p-0.5 rounded hover:bg-destructive/10 text-muted-foreground hover:text-destructive"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        )}
+      </Card>
+
+      {/* ====== Nome + descrição ====== */}
+      <Card className="p-3 mb-3 space-y-2">
+        <div className="flex items-center gap-2">
+          <input
+            ref={inputNomeRef}
+            value={nome}
+            onChange={(e) => setNome(e.target.value)}
+            placeholder="Nome da query (obrigatório pra salvar)"
+            className="flex-1 bg-transparent border-b border-border focus:border-primary outline-none px-1 py-1 text-sm"
+            disabled={salvando}
+          />
+          {queryAtualId != null && (
+            <span className="text-xs text-muted-foreground">
+              #{queryAtualId}{dirty && ' · *'}
+            </span>
+          )}
+        </div>
+        <input
+          value={descricao}
+          onChange={(e) => setDescricao(e.target.value)}
+          placeholder="Descrição (opcional)"
+          className="w-full bg-transparent border-b border-border focus:border-primary outline-none px-1 py-1 text-xs text-muted-foreground"
+          disabled={salvando}
+        />
+      </Card>
+
+      {/* ====== Editor ====== */}
+      <Card className="p-0 overflow-hidden mb-4">
+        <div className="flex items-center justify-between px-4 py-2 border-b border-border bg-muted">
+          <div className="flex items-center gap-2 text-xs font-mono text-muted-foreground">
+            <span>sql</span>
+            <span className="opacity-50">·</span>
+            <span className="hidden sm:inline">Ctrl+Enter executa</span>
+          </div>
+          <div className="text-xs text-muted-foreground">
+            {sql.length}/50000
+          </div>
+        </div>
+        <SqlEditor
+          value={sql}
+          onChange={setSql}
+          onRun={executar}
+          disabled={executando || baixando}
+          placeholder={`SELECT a1_cod, a1_nome\nFROM sa1010\nWHERE rownum <= 100\n  AND a1_nome LIKE '%KLABIN%'`}
+          height="320px"
+        />
+      </Card>
+
+      {/* ====== Botões ====== */}
+      <div className="flex flex-wrap gap-2 mb-6">
+        <Button onClick={executar} disabled={executando || baixando}>
+          <Play className="h-4 w-4" />
+          {executando ? 'Executando…' : 'Executar (preview)'}
+        </Button>
+        <Button variant="outline" onClick={baixar} disabled={executando || baixando}>
+          <Download className="h-4 w-4" />
+          {baixando ? 'Enviando…' : 'Baixar CSV completo'}
+        </Button>
+        <Button variant="outline" onClick={formatar} disabled={executando || baixando || !sql.trim()}>
+          <Sparkles className="h-4 w-4" />
+          Formatar
+        </Button>
+        <Button
+          variant={dirty ? 'default' : 'outline'}
+          onClick={salvar}
+          disabled={salvando || !sql.trim() || !nome.trim()}
+        >
+          <Save className="h-4 w-4" />
+          {salvando ? 'Salvando…' : (queryAtualId != null ? 'Atualizar' : 'Salvar')}
+        </Button>
+      </div>
+
+      {/* ====== Erro ====== */}
+      {erro && (
+        <div
+          role="alert"
+          className="mb-4 flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
+        >
+          <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+          <span className="font-mono text-xs break-all">{erro}</span>
+        </div>
+      )}
+
+      {/* ====== Resultado ====== */}
+      {resultado && (
+        <section>
+          <div className="flex items-center justify-between mb-3 text-sm">
+            <div className="text-muted-foreground">
+              <span className="font-semibold text-foreground">{resultado.total}</span> linha(s) ·{' '}
+              <span className="font-semibold text-foreground">
+                {(resultado.duracao_ms / 1000).toFixed(1)}s
+              </span>
+              {resultado.truncado && (
+                <span className="ml-2 text-primary">
+                  · preview truncado — use "Baixar CSV completo" para ver tudo
                 </span>
               )}
             </div>
-            <input
-              value={descricao}
-              onChange={(e) => setDescricao(e.target.value)}
-              placeholder="Descrição (opcional)"
-              className="w-full bg-transparent border-b border-border focus:border-primary outline-none px-1 py-1 text-xs text-muted-foreground"
-              disabled={salvando}
-            />
-          </Card>
-
-          {/* Editor */}
-          <Card className="p-0 overflow-hidden mb-3">
-            <div className="flex items-center justify-between px-3 py-1.5 border-b border-border bg-muted text-xs text-muted-foreground">
-              <span className="font-mono">sql · Ctrl+Enter executa</span>
-              <span>{sql.length}/50000</span>
-            </div>
-            <SqlEditor
-              value={sql}
-              onChange={setSql}
-              onRun={executar}
-              disabled={executando || baixando}
-              placeholder={`SELECT a1_cod, a1_nome\nFROM sa1010\nWHERE rownum <= 100\n  AND a1_nome LIKE '%KLABIN%'`}
-              height="340px"
-            />
-          </Card>
-
-          {/* Botões */}
-          <div className="flex flex-wrap gap-2 mb-5">
-            <Button onClick={executar} disabled={executando || baixando}>
-              <Play className="h-4 w-4" />
-              {executando ? 'Executando…' : 'Executar (preview)'}
-            </Button>
-            <Button variant="outline" onClick={baixar} disabled={executando || baixando}>
-              <Download className="h-4 w-4" />
-              {baixando ? 'Enviando…' : 'Baixar CSV completo'}
-            </Button>
-            <Button variant="outline" onClick={formatar} disabled={executando || baixando || !sql.trim()}>
-              <Sparkles className="h-4 w-4" />
-              Formatar
-            </Button>
-            <Button
-              variant={dirty ? 'default' : 'outline'}
-              onClick={salvar}
-              disabled={salvando || !sql.trim() || !nome.trim()}
-            >
-              <Save className="h-4 w-4" />
-              {salvando ? 'Salvando…' : (queryAtualId != null ? 'Atualizar' : 'Salvar')}
-            </Button>
           </div>
 
-          {/* Erro */}
-          {erro && (
-            <div
-              role="alert"
-              className="mb-4 flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive"
-            >
-              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-              <span className="font-mono text-xs break-all">{erro}</span>
-            </div>
-          )}
-
-          {/* Resultado */}
-          {resultado && (
-            <section>
-              <div className="flex items-center justify-between mb-3 text-sm">
-                <div className="text-muted-foreground">
-                  <span className="font-semibold text-foreground">{resultado.total}</span> linha(s) ·{' '}
-                  <span className="font-semibold text-foreground">
-                    {(resultado.duracao_ms / 1000).toFixed(1)}s
-                  </span>
-                  {resultado.truncado && (
-                    <span className="ml-2 text-primary">
-                      · preview truncado — use "Baixar CSV completo" para ver tudo
-                    </span>
+          <Card className="overflow-hidden">
+            <div className="overflow-auto max-h-[600px]">
+              <table className="w-full text-xs">
+                <thead className="bg-muted sticky top-0">
+                  <tr>
+                    {resultado.colunas.map((c) => (
+                      <th
+                        key={c}
+                        className="px-3 py-2 text-left font-semibold text-muted-foreground uppercase tracking-wider border-b border-border whitespace-nowrap"
+                      >
+                        {c}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {resultado.linhas.length === 0 && (
+                    <tr>
+                      <td
+                        colSpan={Math.max(1, resultado.colunas.length)}
+                        className="px-3 py-6 text-center text-muted-foreground"
+                      >
+                        Nenhum registro.
+                      </td>
+                    </tr>
                   )}
-                </div>
-              </div>
-
-              <Card className="overflow-hidden">
-                <div className="overflow-auto max-h-[600px]">
-                  <table className="w-full text-xs">
-                    <thead className="bg-muted sticky top-0">
-                      <tr>
-                        {resultado.colunas.map((c) => (
-                          <th
-                            key={c}
-                            className="px-3 py-2 text-left font-semibold text-muted-foreground uppercase tracking-wider border-b border-border whitespace-nowrap"
-                          >
-                            {c}
-                          </th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {resultado.linhas.length === 0 && (
-                        <tr>
-                          <td
-                            colSpan={Math.max(1, resultado.colunas.length)}
-                            className="px-3 py-6 text-center text-muted-foreground"
-                          >
-                            Nenhum registro.
-                          </td>
-                        </tr>
+                  {resultado.linhas.map((linha, i) => (
+                    <tr
+                      key={i}
+                      className={cn(
+                        'border-b border-border last:border-0',
+                        i % 2 === 1 && 'bg-muted/30',
                       )}
-                      {resultado.linhas.map((linha, i) => (
-                        <tr
-                          key={i}
-                          className={cn(
-                            'border-b border-border last:border-0',
-                            i % 2 === 1 && 'bg-muted/30',
-                          )}
+                    >
+                      {linha.map((valor, j) => (
+                        <td
+                          key={j}
+                          className="px-3 py-1.5 font-mono whitespace-nowrap max-w-[400px] overflow-hidden text-ellipsis"
+                          title={valor == null ? '' : String(valor)}
                         >
-                          {linha.map((valor, j) => (
-                            <td
-                              key={j}
-                              className="px-3 py-1.5 font-mono whitespace-nowrap max-w-[400px] overflow-hidden text-ellipsis"
-                              title={valor == null ? '' : String(valor)}
-                            >
-                              {valor == null ? (
-                                <span className="opacity-40 italic">null</span>
-                              ) : (
-                                String(valor)
-                              )}
-                            </td>
-                          ))}
-                        </tr>
+                          {valor == null ? (
+                            <span className="opacity-40 italic">null</span>
+                          ) : (
+                            String(valor)
+                          )}
+                        </td>
                       ))}
-                    </tbody>
-                  </table>
-                </div>
-              </Card>
-            </section>
-          )}
-        </div>
-      </div>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        </section>
+      )}
     </div>
   )
 }

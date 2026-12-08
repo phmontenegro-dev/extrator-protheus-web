@@ -3,6 +3,7 @@ import CodeMirror from '@uiw/react-codemirror'
 import { sql, PostgreSQL } from '@codemirror/lang-sql'
 import { keymap, EditorView } from '@codemirror/view'
 import { Prec } from '@codemirror/state'
+import { oneDark } from '@codemirror/theme-one-dark'
 
 /**
  * Editor SQL baseado em CodeMirror 6.
@@ -12,14 +13,14 @@ import { Prec } from '@codemirror/state'
  *     também o Oracle, que é o alvo real do backend)
  *   - Ctrl+Enter / Cmd+Enter dispara `onRun`
  *   - Line numbers, bracket matching, word wrap configurável
+ *   - Tema one-dark SEMPRE, mesmo no light mode do app — o default do
+ *     CodeMirror é fundo claro com cores de highlight projetadas pra fundo
+ *     claro, mas aqui a paleta do app usa texto branco/claro que fica
+ *     ilegível em fundo claro. Fixar escuro resolve isso.
  *
  * Preparação pra futuro: pra ligar autocomplete de tabelas Protheus, basta
  * expor o `schema` do dialeto SQL — vem pronto do pacote, só precisa de um
  * dict `{tabela: [colunas]}` servido pelo backend.
- *
- * Tema: segue o tema claro/escuro nativo do CodeMirror pra não brigar com
- * a paleta do Tailwind. Caso o app esteja em dark mode, dá pra plugar o
- * tema one-dark depois.
  */
 export type SqlEditorProps = {
   value: string
@@ -44,6 +45,7 @@ export default function SqlEditor({
     const exts = [
       sql({ dialect: PostgreSQL, upperCaseKeywords: true }),
       EditorView.lineWrapping,
+      oneDark,   // Tema escuro fixo — ver comentário no topo do arquivo.
     ]
     if (onRun) {
       // Prec.highest pra Ctrl+Enter não ser engolido por outros bindings
