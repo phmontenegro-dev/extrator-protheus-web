@@ -105,6 +105,7 @@ WHERE B8.D_E_L_E_T_ = ' '
   AND B8.B8_FILIAL = :filial
   AND RTRIM(B1.B1_TIPO) IN ({tipos_in})
   AND NVL(LTRIM(B1.B1_DESC), 'X') NOT LIKE 'POLIETILENO%'
+  AND TRIM(B8.B8_LOTECTL) NOT LIKE 'AUTO%'
 """
 
 
@@ -127,6 +128,7 @@ WHERE D3.D_E_L_E_T_ = ' '
   AND D3.D3_OP <> ' '
   AND D3.D3_CF IN ('PR0', 'RE1', 'RE2', 'RE9')
   AND D3.D3_UM IN ('TN', 'FL', 'KG')
+  AND TRIM(D3.D3_LOTECTL) NOT LIKE 'AUTO%'
   AND D3.D3_EMISSAO BETWEEN :data_inicio AND :data_fim
 """
 
