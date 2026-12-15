@@ -168,6 +168,13 @@ function FormularioExtracao({ relatorio }: { relatorio: RelatorioInfo }) {
           onErroValidacao={setErro}
         />
       )}
+      {relatorio.filtros === 'datahora_periodo' && (
+        <FormDataHoraPeriodo
+          extraindo={enviando}
+          onExtrair={(f) => executar(f)}
+          onErroValidacao={setErro}
+        />
+      )}
 
       {erro && (
         <div
@@ -310,9 +317,96 @@ function FormFilialPeriodo({
   )
 }
 
+/** Data + hora inicial e final. Pros relatórios que precisam de janela fina. */
+function FormDataHoraPeriodo({
+  extraindo,
+  onExtrair,
+  onErroValidacao,
+}: PropsForm<{
+  data_inicio: string; hora_inicio: string;
+  data_fim: string; hora_fim: string;
+}>) {
+  const [dataInicio, setDataInicio] = useState('')
+  const [horaInicio, setHoraInicio] = useState('18:00')
+  const [dataFim, setDataFim] = useState('')
+  const [horaFim, setHoraFim] = useState('06:00')
+
+  const submeter = (e: FormEvent) => {
+    e.preventDefault()
+    if (!dataInicio || !dataFim) {
+      onErroValidacao?.('Informe a data inicial e final.')
+      return
+    }
+    if (!horaInicio || !horaFim) {
+      onErroValidacao?.('Informe a hora inicial e final.')
+      return
+    }
+    if (dataInicio > dataFim) {
+      onErroValidacao?.('Data inicial não pode ser maior que data final.')
+      return
+    }
+    if (dataInicio === dataFim && horaInicio > horaFim) {
+      onErroValidacao?.('Hora inicial não pode ser maior que hora final na mesma data.')
+      return
+    }
+    onExtrair({
+      data_inicio: dataInicio,
+      hora_inicio: horaInicio,
+      data_fim: dataFim,
+      hora_fim: horaFim,
+    })
+  }
+
+  return (
+    <form onSubmit={submeter} className="space-y-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="grid grid-cols-2 gap-2">
+          <CampoData id="data_inicio" label="Data inicial"
+            value={dataInicio} onChange={setDataInicio} disabled={extraindo} />
+          <CampoHora id="hora_inicio" label="Hora inicial"
+            value={horaInicio} onChange={setHoraInicio} disabled={extraindo} />
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <CampoData id="data_fim" label="Data final"
+            value={dataFim} onChange={setDataFim} disabled={extraindo} />
+          <CampoHora id="hora_fim" label="Hora final"
+            value={horaFim} onChange={setHoraFim} disabled={extraindo} />
+        </div>
+      </div>
+      <BotaoExtrair extraindo={extraindo} type="submit" />
+    </form>
+  )
+}
+
 // =============================================================================
 // Átomos de UI
 // =============================================================================
+
+function CampoHora({
+  id, label, value, onChange, disabled,
+}: {
+  id: string
+  label: string
+  value: string
+  onChange: (v: string) => void
+  disabled: boolean
+}) {
+  return (
+    <div>
+      <label htmlFor={id} className="block text-sm font-medium mb-1">
+        {label}
+      </label>
+      <input
+        id={id}
+        type="time"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        disabled={disabled}
+        className="w-full rounded-lg border border-border bg-surface px-3 py-2 outline-none focus:ring-2 focus:ring-ring disabled:opacity-50"
+      />
+    </div>
+  )
+}
 
 function CampoData({
   id, label, value, onChange, disabled,

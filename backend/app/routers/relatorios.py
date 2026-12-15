@@ -26,6 +26,7 @@ from app.relatorios_prontos.registry import (
     buscar_pronto,
 )
 from app.schemas.relatorios import (
+    FiltrosDataHoraPeriodo,
     FiltrosFilialPeriodo,
     FiltrosPeriodo,
     RelatorioInfo,
@@ -155,6 +156,15 @@ def _validar_payload(
             {"filial": fil, "data_inicio": di, "data_fim": df},
             {"filial": fil, "data_inicio": di, "data_fim": df},
         )
+
+    if rel.filtros == "datahora_periodo":
+        f = FiltrosDataHoraPeriodo(**payload)
+        di, hi, df, hf = f.para_protheus()
+        filtros = {
+            "data_inicio": di, "hora_inicio": hi,
+            "data_fim": df, "hora_fim": hf,
+        }
+        return filtros, filtros
 
     # Defesa (tipo "livre" ou "sql" não deveriam cair aqui — têm rotas próprias)
     raise HTTPException(

@@ -1,7 +1,13 @@
 import { api } from './client'
 
 /** Tipos de filtros possíveis — espelha o registry do backend. */
-export type TipoFiltro = 'nenhum' | 'periodo' | 'filial_periodo' | 'livre' | 'sql'
+export type TipoFiltro =
+  | 'nenhum'
+  | 'periodo'
+  | 'filial_periodo'
+  | 'datahora_periodo'
+  | 'livre'
+  | 'sql'
 
 export type RelatorioInfo = {
   id: string
@@ -19,6 +25,10 @@ export type FiltrosPayload =
   | Record<string, never>                                                  // "nenhum"
   | { data_inicio: string; data_fim: string }                              // "periodo"
   | { filial: string; data_inicio: string; data_fim: string }              // "filial_periodo"
+  | {                                                                      // "datahora_periodo"
+      data_inicio: string; hora_inicio: string;
+      data_fim: string; hora_fim: string;
+    }
 
 export async function listarRelatorios(): Promise<RelatorioInfo[]> {
   const resp = await api.get<RelatorioInfo[]>('/relatorios')

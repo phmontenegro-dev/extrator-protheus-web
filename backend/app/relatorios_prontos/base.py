@@ -30,7 +30,7 @@ log = logging.getLogger(__name__)
 # Tipos
 # -----------------------------------------------------------------------------
 
-TipoFiltro = Literal["nenhum", "periodo", "filial_periodo"]
+TipoFiltro = Literal["nenhum", "periodo", "filial_periodo", "datahora_periodo"]
 # Nota: "livre" e "sql" ficam de fora do auto-descoberta — eles têm rotas
 # próprias e não cabem no modelo "SELECT + tratar DataFrame".
 
@@ -87,6 +87,12 @@ class RelatorioPronto:
             di = filtros_validados.get("data_inicio", "")
             df = filtros_validados.get("data_fim", "")
             return f"{base}_{fil}_{di}_a_{df}.csv"
+        if self.filtros == "datahora_periodo":
+            di = filtros_validados.get("data_inicio", "")
+            hi = filtros_validados.get("hora_inicio", "").replace(":", "")
+            df = filtros_validados.get("data_fim", "")
+            hf = filtros_validados.get("hora_fim", "").replace(":", "")
+            return f"{base}_{di}_{hi}_a_{df}_{hf}.csv"
         return f"{base}.csv"
 
 

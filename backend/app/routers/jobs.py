@@ -46,7 +46,9 @@ from app.models.usuario import Usuario
 from app.relatorios_prontos.registry import buscar as buscar_relatorio
 from app.schemas.jobs import JobCriadoResponse, JobResumo
 from app.schemas.relatorio_livre import FiltrosLivre
-from app.schemas.relatorios import FiltrosFilialPeriodo, FiltrosPeriodo
+from app.schemas.relatorios import (
+    FiltrosDataHoraPeriodo, FiltrosFilialPeriodo, FiltrosPeriodo,
+)
 from app.schemas.sql_livre import SqlDownloadPayload
 from app.config import get_settings
 from app.utils import logs
@@ -162,6 +164,18 @@ def _montar_filtros_dict_e_titulo(
         filtros = {"filial": fil, "data_inicio": di, "data_fim": df}
         titulo = f"{nome_rel} — filial {fil}, {di} a {df}"
         nome_arquivo = f"{relatorio_id.upper()}_{fil}_{di}_a_{df}.csv"
+    elif info["filtros"] == "datahora_periodo":
+        f = FiltrosDataHoraPeriodo(**payload)
+        di, hi, df, hf = f.para_protheus()
+        filtros = {
+            "data_inicio": di, "hora_inicio": hi,
+            "data_fim": df, "hora_fim": hf,
+        }
+        titulo = f"{nome_rel} — {di} {hi} a {df} {hf}"
+        nome_arquivo = (
+            f"{relatorio_id.upper()}_{di}_{hi.replace(':', '')}"
+            f"_a_{df}_{hf.replace(':', '')}.csv"
+        )
     elif info["filtros"] == "nenhum":
         _PayloadNenhum(**payload)
         filtros = {}
